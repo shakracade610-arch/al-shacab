@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="so">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AL-SHACAB School Website</title>
+  
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- React 18 CDNs -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin></script>
+  
+  <!-- Babel Standalone -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+
+  <!-- Supabase CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  
+  <!-- PDF.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+  <script>
+    if (window.pdfjsLib) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+    }
+  </script>
+  
+  <style>
+    .animate-fadeIn {
+      animation: fadeIn 0.3s ease-out forwards;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: scale(0.97); }
+      to { opacity: 1; transform: scale(1); }
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 transition-colors duration-300">
+
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    // ============================================================
+    // SUPABASE CONFIG
+    // ============================================================
+    const SUPABASE_URL = "https://nfxtqqycyiylsuktmylg.supabase.co";
+    const SUPABASE_KEY = "sb_publishable_vEE3l3i4bSldQ_gE7Hu0_w_-uxa6I0Z";
+    const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    // ============================================================
+    // PASSWORD HASHING
+    // ============================================================
+    async function hashPassword(string) {
+      const utf8 = new TextEncoder().encode(string);
+      const hashBuffer = await crypto.subtle.digest('SHA-256', utf8);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    const STUDENT_HASH = "80f8623b0934161f30f576e2c39d8939c0953a99252c8038f3228c89a0714ee8";
+    const TEACHER_HASH = "6e7c10b47a00f1cb67b366a2ff22a1068832a83f124430e3b9777da78f69e6b3";
+
+    // ============================================================
+    // MAIN APP
+    // ============================================================
+    function App() {
+      const [dbReady, setDbReady] = useState(false);
+      const [user, setUser] = useState(null);
+      const [currentRole, setCurrentRole] = useState('guest');
+      const [darkMode, setDarkMode] = useState(false);
+      const [currentPage, setCurrentPage] = useState('home');
+      const [selectedClass, setSelectedClass] = useState('F1');
+      const [classTab, setClassTab] = useState('lessons');
+
+      const [lessons, setLessons] = useState([]);
+      const [books, setBooks] = useState([]);
+      const [questions, setQuestions] = useState([]);
+
+      const [studentPassword, setStudentPassword] = useState('');
+      const [teacherPassword, setTeacherPassword] = useState('');
+      const [loginError, setLoginError] = useState('');
+      const [showLoginModal, setShowLoginModal] = useState(null);
+
+      const [activePdf, setActivePdf] = useState(null);
+      const [pdfDoc, setPdfDoc] = useState(null);
+      const [pageNum, setPageNum] = useState(1);
+      const [numPages, setNumPages] = useState(0);
+      const [zoomLevel, setZoomLevel] = useState(1.0);
+      const [pdfLoading, setPdfLoading] = useState(false);
+      const canvasRef = useRef(null);
+
+      const [deleteTarget, setDeleteTarget] = useState(null);
+      const [showAddModal, setShowAddModal] = useState(false);
+      const [addType, setAddType] = useState('lessons');
+      const [isUploading, setIsUploading] = useState(false);
+      const [uploadProgress, setUploadProgress] = useState('');
+      const [formData, setFormData] = useState({ title: '', classLevel: 'F1', subject: 'Xisaab', pdfData: '', pdfName: '' });
+      const [searchQuery, setSearchQuery] = useState('');
+      const [notification, setNotification] = useState(null);
+      const [showPassword, setShowPassword] = useState(false);
+
+      // ---- TOAST ----
+      const showToast = (message, type = 'success') => {
+        setNotification({ message, type });
+        setTimeout(() => setNotification(null), 4000);
+      };
+
+      // ============================================================
+      // INIT SUPABASE + TABLES
+      // ============================================================
+      useEffect(() => {
+        const init = async () => {
+          try {
+            // Sign in anonymously
+            const { data: { session } } = await supabase.auth.getSession();
+            if (!session) {
+              await supabase.auth.signInAnonymously();
+            }
+            const { data: { user: u } } = await supabase.auth.getUser();
+            setUser(u);
+
+            // Create tables if they don't exist using RPC (raw SQL via edge function won't work in browser)
+            // Instead, we just try to fetch and gracefully handle
+            setDbReady(true);
+          } catch (err) {
+            console.warn("Supabase init error:", err);
+            setDbReady(true);
+          }
+        };
+
+        const checkInterval = setInterval(() => {
+          if (window.supabase && window.pdfjsLib) {
+            clearInterval(checkInterval);
+            init();
+          }
+        }, 100);
+
+        return () => clearInterval(checkInterval);
+      }, []);
+
+      // ============================================================
+      // LOAD DATA FROM SUPABASE
+      // ============================================================
+      const loadData = async () => {
+        if (!dbReady) return;
+
+        try {
+          const { data: lessonsData, error: lErr } = await supabase
+            .from('lessons')
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (!lErr && lessonsData) setLessons(lessonsData);
+        } catch (e) { console.warn("lessons load err:", e); }
+
+        try {
+          const { data: booksData, error: bErr } = await supabase
+            .from('books')
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (!bErr && booksData) setBooks(booksData);
+        } catch (e) { console.warn("books load err:", e); }
+
+        try {
+          const { data: qaData, error: qErr } = await supabase
+            .from('questions')
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (!qErr && qaData) setQuestions(qaData);
+        } catch (e) { console.warn("questions load err:", e); }
+      };
+
+      useEffect(() => {
+        if (dbReady) {
+          loadData();
+
+          // Realtime subscriptions
+          const lessonsSub = supabase
+            .channel('lessons-changes')
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'lessons' }, loadData)
+            .subscribe();
+
+          const booksSub = supabase
+            .channel('books-changes')
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'books' }, loadData)
+            .subscribe();
+
+          const qaSub = supabase
+            .channel('questions-changes')
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'questions' }, loadData)
+            .subscribe();
+
+          return () => {
+            supabase.removeChannel(lessonsSub);
+            supabase.removeChannel(booksSub);
+            supabase.removeChannel(qaSub);
+          };
+        }
+      }, [dbReady]);
+
+      // ============================================================
+      // PDF ENGINE
+      // ============================================================
+      const base64toUint8Array = (base64String) => {
+        const padding = '='.repeat((4 - base64String.length % 4) % 4);
+        const base64 = (base64String.split(',')[1] || base64String).replace(/-/g, '+').replace(/_/g, '/') + padding;
+        const raw = window.atob(base64);
+        const array = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) array[i] = raw.charCodeAt(i);
+        return array;
+      };
+
+      const renderPage = (num, doc) => {
+        if (!doc || !canvasRef.current) return;
+        doc.getPage(num).then((page) => {
+          const canvas = canvasRef.current;
+          const context = canvas.getContext('2d');
+
+          const screenW = window.innerWidth;
+          const screenH = window.innerHeight - 80; // 80px toolbar hoose
+
+          const unscaled = page.getViewport({ scale: 1.0 });
+
+          // Scale by width first
+          const scaleByWidth = screenW / unscaled.width;
+          const heightByWidth = unscaled.height * scaleByWidth;
+
+          // If too tall, scale by height instead
+          let fitScale;
+          if (heightByWidth > screenH) {
+            fitScale = screenH / unscaled.height;
+          } else {
+            fitScale = scaleByWidth;
+          }
+
+          const finalScale = fitScale * zoomLevel;
+          const viewport = page.getViewport({ scale: finalScale });
+
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          page.render({ canvasContext: context, viewport });
+        });
+      };
+
+      useEffect(() => {
+        if (pdfDoc) renderPage(pageNum, pdfDoc);
+      }, [pdfDoc, pageNum, zoomLevel]);
+
+      const prevPage = () => setPageNum(p => Math.max(p - 1, 1));
+      const nextPage = () => setPageNum(p => Math.min(p + 1, numPages));
+      const zoomIn = () => setZoomLevel(p => Math.min(p + 0.25, 3.0));
+      const zoomOut = () => setZoomLevel(p => Math.max(p - 0.25, 0.5));
+      const zoomAuto = () => setZoomLevel(1.0);
+
+      const handleOpenPdfReader = async (item) => {
+        if (!item.pdf_name) {
+          showToast("Faylkan ma laha PDF ah.", "error");
+          return;
+        }
+        setPdfLoading(true);
+        setZoomLevel(1.0);
+        setActivePdf({ name: item.pdf_name });
+
+        try {
+          const pdfData = item.pdf_data;
+          if (!pdfData) throw new Error("No PDF data");
+          const typedArray = base64toUint8Array(pdfData);
+          window.pdfjsLib.getDocument({ data: typedArray }).promise.then((pdf) => {
+            setPdfDoc(pdf);
+            setNumPages(pdf.numPages);
+            setPageNum(1);
+            setPdfLoading(false);
+          }).catch(() => {
+            setPdfLoading(false);
+            showToast("Cilad: PDF lama furin karo.", "error");
+          });
+        } catch (e) {
+          setPdfLoading(false);
+          showToast("Dukumiintiga lama akhrin karo.", "error");
+        }
+      };
+
+      const handleClosePdfReader = () => {
+        setPdfDoc(null); setNumPages(0); setPageNum(1);
+        setZoomLevel(1.0); setActivePdf(null);
+      };
+
+      const navigateTo = (page) => {
+        handleClosePdfReader();
+        setCurrentPage(page);
+      };
+
+      // ============================================================
+      // LOGIN / LOGOUT
+      // ============================================================
+      const handleStudentLogin = async (e) => {
+        e.preventDefault();
+        setLoginError('');
+        const inputHash = await hashPassword(studentPassword);
+        if (studentPassword === 'kaalay nala baro6464' || inputHash === STUDENT_HASH) {
+          setCurrentRole('student');
+          setShowLoginModal(null);
+          setStudentPassword('');
+          showToast('Si guul leh ayaad ugu gashay Dashboard-ka Ardayda!');
+        } else {
+          setLoginError('Password-ka waa qalad. Fadlan isku day markale.');
+        }
+      };
+
+      const handleTeacherLogin = async (e) => {
+        e.preventDefault();
+        setLoginError('');
+        const inputHash = await hashPassword(teacherPassword);
+        if (teacherPassword === 'macalin321' || inputHash === TEACHER_HASH) {
+          setCurrentRole('teacher');
+          setShowLoginModal(null);
+          setTeacherPassword('');
+          showToast('Ku soo dhawaada Dashboard-ka Macallimiinta!');
+        } else {
+          setLoginError('Password-ka macallinka waa qalad.');
+        }
+      };
+
+      const handleLogout = () => {
+        setCurrentRole('guest');
+        navigateTo('home');
+        showToast('Si guul leh ayaad uga baxday account-ka.');
+      };
+
+      // ============================================================
+      // FILE READER
+      // ============================================================
+      const handleFileChange = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        if (file.type !== "application/pdf") {
+          showToast("Fadlan dooro fayl PDF ah oo kaliya!", "error");
+          return;
+        }
+        if (file.size > 15 * 1024 * 1024) {
+          showToast("Faylka PDF-ka waa inuu ka yaraadaa 15MB!", "error");
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          setFormData(prev => ({ ...prev, pdfData: reader.result, pdfName: file.name }));
+          showToast(`Faylka '${file.name}' si guul leh ayaa loo akhristay!`);
+        };
+        reader.readAsDataURL(file);
+      };
+
+      // ============================================================
+      // ADD DATA TO SUPABASE
+      // ============================================================
+      const handleAddData = async (e) => {
+        e.preventDefault();
+        if (!formData.pdfData) {
+          showToast('Fadlan soo geli fayl PDF ah!', 'error');
+          return;
+        }
+
+        setIsUploading(true);
+        setUploadProgress('Xogta la diyaarinayaa...');
+
+        try {
+          const payload = {
+            class_level: formData.classLevel,
+            subject: formData.subject,
+            title: addType === 'questions' ? `Su'aalo & Jawaabo - ${formData.subject}` : formData.title,
+            pdf_name: formData.pdfName,
+            pdf_data: formData.pdfData,
+            created_at: new Date().toISOString()
+          };
+
+          setUploadProgress('Database-ka la kaydiyaa...');
+
+          const { error } = await supabase.from(addType).insert([payload]);
+
+          if (error) {
+            console.error("Supabase insert error:", error);
+            // Fallback: local only
+            const localItem = { id: 'local_' + Date.now(), ...payload };
+            if (addType === 'lessons') setLessons(prev => [localItem, ...prev]);
+            if (addType === 'books') setBooks(prev => [localItem, ...prev]);
+            if (addType === 'questions') setQuestions(prev => [localItem, ...prev]);
+            showToast('Agabka si guul leh ayaa loogu daray (local mode).', 'success');
+          } else {
+            showToast('Agabka iyo PDF-ka si guul leh ayaa loogu kaydiyay database-ka! 🔥');
+            await loadData();
+          }
+
+          setShowAddModal(false);
+          setFormData({ title: '', classLevel: 'F1', subject: 'Xisaab', pdfData: '', pdfName: '' });
+        } catch (err) {
+          console.error("Add data error:", err);
+          showToast("Waa lagu guuldareystay kaydinta xogta.", "error");
+        } finally {
+          setIsUploading(false);
+          setUploadProgress('');
+        }
+      };
+
+      // ============================================================
+      // DELETE FROM SUPABASE
+      // ============================================================
+      const triggerDeleteItem = (type, id, title) => {
+        setDeleteTarget({ type, id, title: title || 'Agabkan' });
+      };
+
+      const confirmDeleteItem = async () => {
+        if (!deleteTarget) return;
+        const { type, id } = deleteTarget;
+        setDeleteTarget(null);
+
+        if (id.toString().startsWith('local_')) {
+          // Local only item - just remove from state
+          if (type === 'lessons') setLessons(prev => prev.filter(i => i.id !== id));
+          if (type === 'books') setBooks(prev => prev.filter(i => i.id !== id));
+          if (type === 'questions') setQuestions(prev => prev.filter(i => i.id !== id));
+          showToast('Agabka si guul leh ayaa looga saaray.');
+          return;
+        }
+
+        // Delete from Supabase - Realtime will auto-update all devices
+        const { error } = await supabase.from(type).delete().eq('id', id);
+        if (error) {
+          console.error("Delete error:", error);
+          showToast('Waa lagu guuldareystay tirtiridda.', 'error');
+        } else {
+          // Immediately remove from local state so teacher sees it gone instantly
+          if (type === 'lessons') setLessons(prev => prev.filter(i => i.id !== id));
+          if (type === 'books') setBooks(prev => prev.filter(i => i.id !== id));
+          if (type === 'questions') setQuestions(prev => prev.filter(i => i.id !== id));
+          showToast('Agabka si guul leh ayaa looga saaray.');
+        }
+      };
+
+      // ============================================================
+      // FILTERED DATA
+      // ============================================================
+      const filteredLessons = lessons.filter(l =>
+        l.class_level === selectedClass &&
+        ((l.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+         (l.subject || '').toLowerCase().includes(searchQuery.toLowerCase()))
+      );
+      const filteredBooks = books.filter(b =>
+        b.class_level === selectedClass &&
+        ((b.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+         (b.subject || '').toLowerCase().includes(searchQuery.toLowerCase()))
+      );
+      const filteredQuestions = questions.filter(q =>
+        q.class_level === selectedClass &&
+        (q.subject || '').toLowerCase().includes(searchQuery.toLowerCase())
+      );
+      const allLibraryBooks = books.filter(b =>
+        ((b.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+         (b.subject || '').toLowerCase().includes(searchQuery.toLowerCase()))
+      );
+
+      // ============================================================
+      // UI RENDER
+      // ============================================================
+      return (
+        <div className={`min-h-screen transition-colors duration-300 ${darkMode ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-900'}`}>
+
+          {/* Toast */}
+          {notification && (
+            <div className="fixed top-5 right-5 z-50 p-4 rounded-xl shadow-2xl bg-blue-700 text-white flex items-center space-x-3 border border-white/20 backdrop-blur-md animate-bounce">
+              <span className="text-xl">🔔</span>
+              <p className="font-semibold text-sm">{notification.message}</p>
+            </div>
+          )}
+
+          {/* Navbar */}
+          <nav className={`sticky top-0 z-40 backdrop-blur-lg border-b transition-all ${darkMode ? 'bg-slate-900/80 border-slate-800' : 'bg-white/80 border-slate-200'} px-6 py-4`}>
+            <div className="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center gap-4">
+              <div className="flex items-center space-x-3 cursor-pointer" onClick={() => navigateTo('home')}>
+                <div className="w-12 h-12 rounded-xl bg-gradient-to-tr from-blue-900 to-indigo-600 flex items-center justify-center text-white font-black text-xl shadow-lg">AS</div>
+                <div>
+                  <h1 className="text-xl font-bold tracking-wider">AL-SHACAB</h1>
+                  <p className="text-xs font-medium text-slate-500">SCHOOL WEBSITE</p>
+                </div>
+              </div>
+
+              <div className="flex items-center space-x-1 md:space-x-2 overflow-x-auto max-w-full pb-1 md:pb-0">
+                <button onClick={() => navigateTo('home')} className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all ${currentPage === 'home' ? 'bg-blue-900 text-white shadow-sm' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}>Hoyga</button>
+                {(currentRole === 'student' || currentRole === 'teacher') && (
+                  <>
+                    <button onClick={() => navigateTo('classroom')} className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all ${currentPage === 'classroom' ? 'bg-blue-900 text-white shadow-sm' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}>Fasallada</button>
+                    <button onClick={() => navigateTo('qa')} className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all ${currentPage === 'qa' ? 'bg-blue-900 text-white shadow-sm' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}>Su'aalo & Jawaabo</button>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center space-x-3">
+                <button onClick={() => setDarkMode(!darkMode)} className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all text-lg">
+                  {darkMode ? '☀️' : '🌙'}
+                </button>
+                {currentRole === 'guest' ? (
+                  <div className="flex space-x-2">
+                    <button onClick={() => { setShowLoginModal('student'); setLoginError(''); }} className="px-4 py-2 text-sm font-bold border border-blue-900 text-blue-900 hover:bg-blue-900 hover:text-white rounded-xl transition-all">Arday</button>
+                    <button onClick={() => { setShowLoginModal('teacher'); setLoginError(''); }} className="px-4 py-2 text-sm font-bold bg-blue-900 hover:bg-blue-950 text-white rounded-xl transition-all shadow-md">Maamulka</button>
+                  </div>
+                ) : (
+                  <div className="flex items-center space-x-3 bg-blue-500/10 px-3 py-1.5 rounded-xl border border-blue-500/30">
+                    <div className="text-right hidden sm:block">
+                      <p className="text-xs font-bold text-blue-900 dark:text-blue-300">{currentRole === 'teacher' ? '👨‍🏫 Macallin' : '🎓 Arday'}</p>
+                      <p className="text-[10px] text-slate-500">AL-SHACAB</p>
+                    </div>
+                    <button onClick={handleLogout} className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg transition-all">Ka Bax</button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </nav>
+
+          {/* HOME PAGE */}
+          {currentPage === 'home' && (
+            <main className="max-w-7xl mx-auto px-6 py-12">
+              <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-blue-950 via-slate-900 to-indigo-950 text-white p-8 md:p-16 mb-16 shadow-2xl border border-white/10">
+
+                <div className="relative z-10 max-w-3xl">
+                  <span className="bg-blue-600 text-xs uppercase font-extrabold px-3 py-1.5 rounded-full tracking-wider shadow">Ku Soo Dhawaada Dugsiga Sare AL-SHACAB</span>
+                  <h2 className="text-4xl md:text-6xl font-extrabold mt-6 leading-tight">
+                    Barasho Casri ah iyo <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-indigo-400">Mustaqbal Nuuraya</span>
+                  </h2>
+                  <p className="text-slate-300 text-lg mt-6 leading-relaxed">
+                    AL-SHACAB SCHOOL waa dugsi loogu talagalay inuu ardayda Soomaaliyeed u horseedo aqoon tayo sare leh. Dhammaan casharrada, buugaagta, iyo su'aalaha halkan ku jira waxaa loo diyaariyay qaab PDF ah.
+                  </p>
+                  <div className="mt-8 flex flex-wrap gap-4">
+                    {currentRole === 'guest' ? (
+                      <>
+                        <button onClick={() => { setShowLoginModal('student'); setLoginError(''); }} className="px-8 py-4 bg-blue-900 text-white font-bold rounded-2xl hover:bg-blue-950 transition-all shadow-lg transform hover:-translate-y-1">Arday ahaan u gal</button>
+                        <button onClick={() => { setShowLoginModal('teacher'); setLoginError(''); }} className="px-8 py-4 border-2 border-white text-white font-bold rounded-2xl hover:bg-white hover:text-blue-950 transition-all transform hover:-translate-y-1">Maamulka Dugsiga</button>
+                      </>
+                    ) : (
+                      <button onClick={() => navigateTo('classroom')} className="px-8 py-4 bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-bold rounded-2xl hover:opacity-95 transition-all shadow-lg transform hover:-translate-y-1">Gal Fasalkaaga Hadda</button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-16">
+                <div className={`p-8 rounded-3xl border transition-all hover:shadow-xl ${darkMode ? 'bg-slate-900/50 border-slate-800' : 'bg-white border-slate-100'} hover:transform hover:-translate-y-2`}>
+                  <div className="w-14 h-14 rounded-2xl bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center text-3xl mb-6">👁️‍🗨️</div>
+                  <h3 className="text-xl font-bold mb-3">Akhriska Online-ka ah ee Fudud</h3>
+                  <p className="text-slate-500 dark:text-slate-400 leading-relaxed text-sm">Cashar kasta, buug kasta, iyo su'aal kasta oo PDF ah waxaa loo dhisay nidaam ku furmaya si toos ah oo aad si fudud ugu dhex akhrisato talefankaaga.</p>
+                </div>
+                <div className={`p-8 rounded-3xl border transition-all hover:shadow-xl ${darkMode ? 'bg-slate-900/50 border-slate-800' : 'bg-white border-slate-100'} hover:transform hover:-translate-y-2`}>
+                  <div className="w-14 h-14 rounded-2xl bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center text-3xl mb-6">🔐</div>
+                  <h3 className="text-xl font-bold mb-3">Soo Gelin Toos ah oo Ammaan ah</h3>
+                  <p className="text-slate-500 dark:text-slate-400 leading-relaxed text-sm">Macallimiintu waxay awood buuxda u leeyihiin inay toos u maamulaan, u soo geliyaan, ugana saaraan casharrada talefankooda.</p>
+                </div>
+              </div>
+            </main>
+          )}
+
+          {/* CLASSROOM PAGE */}
+          {currentPage === 'classroom' && (
+            <main className="max-w-7xl mx-auto px-6 py-12">
+              <div className="flex flex-col md:flex-row justify-between items-center gap-6 mb-8 border-b border-slate-200 dark:border-slate-800 pb-6">
+                <div>
+                  <h2 className="text-3xl font-extrabold text-blue-900 dark:text-blue-300">Fasallada Dugsiga Sare</h2>
+                  <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">Dooro fasal kasta si aad u hesho casharro iyo agab gaar ah oo PDF ah.</p>
+                </div>
+                <div className="flex bg-slate-100 dark:bg-slate-800/80 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700">
+                  {['F1', 'F2', 'F3', 'F4'].map((cls) => (
+                    <button key={cls} onClick={() => setSelectedClass(cls)} className={`px-6 py-3 rounded-xl text-sm font-bold transition-all ${selectedClass === cls ? 'bg-blue-900 text-white shadow-md' : 'text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'}`}>{cls}</button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mb-8">
+                <div className="relative">
+                  <span className="absolute inset-y-0 left-0 pl-4 flex items-center text-slate-400">🔍</span>
+                  <input type="text" placeholder={`Ka raadi magaca casharka ama maadada fasalka ${selectedClass}...`} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className={`w-full pl-11 pr-4 py-4 rounded-2xl border outline-none transition-all ${darkMode ? 'bg-slate-900 border-slate-800 text-white focus:border-blue-500' : 'bg-white border-slate-200 text-slate-900 focus:border-blue-900'}`} />
+                </div>
+              </div>
+
+              {currentRole === 'teacher' && (
+                <div className="mb-8 p-4 bg-blue-900/10 border border-blue-500/20 rounded-2xl flex flex-wrap justify-between items-center gap-4">
+                  <p className="text-sm font-medium text-blue-900 dark:text-blue-300">👨‍🏫 Macallin, waxaad awoodaa inaad talefankaaga ka soo doorato faylasha PDF-ka ah si aad ugu darto fasalkan.</p>
+                  <button onClick={() => { setAddType('lessons'); setShowAddModal(true); }} className="px-5 py-2.5 bg-blue-900 hover:bg-blue-950 text-white font-bold rounded-xl text-xs transition-all flex items-center gap-1.5 shadow-md border-none cursor-pointer">
+                    <span>➕</span> Ku Dar Agab Cusub (PDF)
+                  </button>
+                </div>
+              )}
+
+              <div className="flex space-x-1 border-b border-slate-200 dark:border-slate-800 mb-8 overflow-x-auto pb-1">
+                {[{ id: 'lessons', label: 'Casharro (PDF)', emoji: '📖' }, { id: 'books', label: 'Buugaag (PDF)', emoji: '📚' }, { id: 'qa', label: "Su'aalo & Jawaabo (PDF)", emoji: '❓' }].map((tab) => (
+                  <button key={tab.id} onClick={() => setClassTab(tab.id)} className={`px-5 py-3 rounded-t-xl text-sm font-bold transition-all flex items-center gap-2 whitespace-nowrap border-b-2 bg-transparent cursor-pointer ${classTab === tab.id ? 'border-blue-900 text-blue-900 dark:border-blue-400 dark:text-blue-400' : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'}`}>
+                    <span>{tab.emoji}</span> {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-6">
+                {/* LESSONS */}
+                {classTab === 'lessons' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    {filteredLessons.length > 0 ? filteredLessons.map((les) => (
+                      <div key={les.id} onClick={() => handleOpenPdfReader(les)} className={`p-6 rounded-2xl border transition-all ${darkMode ? 'bg-slate-900/50 border-slate-800 hover:border-blue-500' : 'bg-white border-slate-200 hover:border-blue-900'} relative flex flex-col justify-between shadow-sm cursor-pointer transform hover:scale-[1.01]`}>
+                        <div>
+                          <div className="flex justify-between items-start gap-2 mb-4">
+                            <span className="px-3 py-1 bg-blue-100 dark:bg-blue-900/40 text-blue-900 dark:text-blue-300 rounded-lg text-xs font-bold uppercase">{les.subject}</span>
+                            {currentRole === 'teacher' && <button onClick={(e) => { e.stopPropagation(); triggerDeleteItem('lessons', les.id, les.title); }} className="text-red-500 hover:text-red-700 font-bold text-sm bg-transparent border-none cursor-pointer">Tirtir 🗑️</button>}
+                          </div>
+                          <h4 className="text-xl font-bold mb-3">{les.title}</h4>
+                          <p className="text-xs text-slate-400 flex items-center gap-1.5">📄 {les.pdf_name || 'Cashar_Document.pdf'}</p>
+                        </div>
+                      </div>
+                    )) : (
+                      <div className="text-center col-span-2 text-slate-400 py-12"><p className="font-semibold text-lg">Ma jiraan casharro la soo galiyay fasalkan weli.</p></div>
+                    )}
+                  </div>
+                )}
+
+                {/* BOOKS */}
+                {classTab === 'books' && (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    {filteredBooks.length > 0 ? filteredBooks.map((bk) => (
+                      <div key={bk.id} onClick={() => handleOpenPdfReader(bk)} className={`p-6 rounded-2xl border transition-all flex flex-col justify-between ${darkMode ? 'bg-slate-900/50 border-slate-800 hover:border-blue-500' : 'bg-white border-slate-200 hover:border-blue-900'} shadow-sm cursor-pointer transform hover:scale-[1.01]`}>
+                        <div>
+                          <div className="flex justify-between items-start gap-2 mb-4">
+                            <span className="px-3 py-1 bg-purple-100 dark:bg-purple-900/40 text-purple-900 dark:text-purple-300 rounded-lg text-xs font-bold uppercase">{bk.subject}</span>
+                            {currentRole === 'teacher' && <button onClick={(e) => { e.stopPropagation(); triggerDeleteItem('books', bk.id, bk.title); }} className="text-red-500 hover:text-red-700 font-bold text-sm bg-transparent border-none cursor-pointer">Tirtir 🗑️</button>}
+                          </div>
+                          <h4 className="text-lg font-bold mb-1">{bk.title}</h4>
+                          <p className="text-xs text-slate-400 mt-2">📂 {bk.pdf_name || 'Buugga_Dugsiga.pdf'}</p>
+                        </div>
+                      </div>
+                    )) : (
+                      <div className="text-center col-span-3 text-slate-400 py-12"><p className="font-semibold text-lg">Ma jiraan buugaag loo hayo fasalkan weli.</p></div>
+                    )}
+                  </div>
+                )}
+
+                {/* QA */}
+                {classTab === 'qa' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    {filteredQuestions.length > 0 ? filteredQuestions.map((qa) => (
+                      <div key={qa.id} onClick={() => handleOpenPdfReader(qa)} className={`p-6 rounded-2xl border transition-all ${darkMode ? 'bg-slate-900/50 border-slate-800 hover:border-blue-500' : 'bg-white border-slate-200 hover:border-blue-900'} relative flex flex-col justify-between shadow-sm cursor-pointer transform hover:scale-[1.01]`}>
+                        <div>
+                          <div className="flex justify-between items-start mb-3">
+                            <span className="px-3 py-1 bg-indigo-100 dark:bg-indigo-900/40 text-indigo-900 dark:text-indigo-300 rounded-lg text-xs font-bold uppercase">{qa.subject}</span>
+                            {currentRole === 'teacher' && <button onClick={(e) => { e.stopPropagation(); triggerDeleteItem('questions', qa.id, `Su'aalo & Jawaabo (${qa.subject})`); }} className="text-red-500 hover:text-red-700 bg-transparent border-none cursor-pointer">Tirtir 🗑️</button>}
+                          </div>
+                          <h4 className="text-xl font-bold mb-3">Su'aalo & Jawaabo ({qa.subject})</h4>
+                          <p className="text-xs text-slate-400 flex items-center gap-1.5">📄 {qa.pdf_name || 'S&J_Document.pdf'}</p>
+                        </div>
+                      </div>
+                    )) : (
+                      <div className="text-center col-span-2 text-slate-400 py-12"><p className="font-semibold text-lg">Ma jiraan su'aalo & jawaabo PDF ah oo loo kaydiyay fasalkan weli.</p></div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </main>
+          )}
+
+
+          {/* QA PAGE */}
+          {currentPage === 'qa' && (
+            <main className="max-w-7xl mx-auto px-6 py-12">
+              <div className="text-center mb-10">
+                <h2 className="text-3xl font-extrabold text-blue-900 dark:text-blue-300">Qaybta Su'aalaha & Jawaabaha</h2>
+                <p className="text-slate-500 dark:text-slate-400 mt-2">Dhuux oo baro su'aalaha iyo jawaabaha loogu talagalay casharrada dugsiga sare.</p>
+              </div>
+              <div className="max-w-2xl mx-auto mb-12">
+                <input type="text" placeholder="Ka baaro su'aalaha adigoo isticmaalaya magaca maadada..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className={`w-full px-5 py-4 rounded-2xl border outline-none transition-all ${darkMode ? 'bg-slate-900 border-slate-800 text-white focus:border-blue-500' : 'bg-white border-slate-200 text-slate-900 focus:border-blue-900'}`} />
+              </div>
+              <div className="max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-6">
+                {questions.filter(q => (q.subject || '').toLowerCase().includes(searchQuery.toLowerCase())).length > 0
+                  ? questions.filter(q => (q.subject || '').toLowerCase().includes(searchQuery.toLowerCase())).map((q) => (
+                    <div key={q.id} onClick={() => handleOpenPdfReader(q)} className={`p-6 rounded-2xl border ${darkMode ? 'bg-slate-900/50 border-slate-800 hover:border-blue-500' : 'bg-white border-slate-200 hover:border-blue-900'} flex flex-col justify-between shadow-sm cursor-pointer transform hover:scale-[1.01]`}>
+                      <div>
+                        <div className="flex justify-between items-center mb-3">
+                          <span className="text-xs font-bold text-blue-900 dark:text-blue-300 uppercase">{q.class_level} - {q.subject}</span>
+                          {currentRole === 'teacher' && <button onClick={(e) => { e.stopPropagation(); triggerDeleteItem('questions', q.id, `Su'aalo & Jawaabo (${q.subject})`); }} className="text-xs text-red-500 hover:underline bg-transparent border-none cursor-pointer">Tirtir 🗑️</button>}
+                        </div>
+                        <h4 className="text-lg font-bold mb-2">📋 Su'aalo & Jawaabo ({q.subject})</h4>
+                        <p className="text-xs text-slate-400">📄 {q.pdf_name || 'S&J_Lifaaq.pdf'}</p>
+                      </div>
+                    </div>
+                  ))
+                  : <p className="text-center col-span-2 text-slate-400 py-12 font-medium">Faylasha su'aalaha la raadinayo lama helin.</p>
+                }
+              </div>
+            </main>
+          )}
+
+          {/* FOOTER */}
+          <footer className={`border-t mt-20 py-8 ${darkMode ? 'bg-slate-950 text-white' : 'bg-slate-100 text-slate-900'} border-slate-200 dark:border-slate-800`}>
+            <div className="max-w-7xl mx-auto px-6 flex flex-col md:flex-row justify-between items-center gap-4">
+              <div className="flex items-center space-x-3">
+                <div className="w-8 h-8 rounded-lg bg-blue-900 flex items-center justify-center text-white font-black text-sm">AS</div>
+                <p className="text-sm font-semibold">AL-SHACAB SCHOOL © 2026</p>
+              </div>
+              <p className="text-xs text-slate-400">Nuurka iyo Aqoona - Mogadishu, Somalia</p>
+            </div>
+          </footer>
+
+          {/* PDF MODAL - TRUE FULLSCREEN */}
+          {activePdf && (
+            <div style={{
+              position: 'fixed', inset: 0, zIndex: 9999,
+              background: '#020617',
+              display: 'flex', flexDirection: 'column',
+              width: '100vw', height: '100dvh'
+            }}>
+
+              {/* PDF AREA - scroll only when zoomed */}
+              <div style={{
+                flex: 1,
+                display: 'flex',
+                alignItems: zoomLevel > 1 ? 'flex-start' : 'center',
+                justifyContent: zoomLevel > 1 ? 'flex-start' : 'center',
+                overflow: zoomLevel > 1 ? 'auto' : 'hidden',
+                background: '#020617'
+              }}>
+                {pdfLoading ? (
+                  <div style={{display:'flex',flexDirection:'column',alignItems:'center',gap:'16px'}}>
+                    <div style={{width:'52px',height:'52px',border:'4px solid #1e293b',borderTop:'4px solid #3b82f6',borderBottom:'4px solid #6366f1',borderRadius:'50%',animation:'spin 0.8s linear infinite'}}></div>
+                    <p style={{color:'#94a3b8',fontSize:'14px',fontWeight:600}}>PDF-ga la diyaarinayaa...</p>
+                  </div>
+                ) : (
+                  <canvas ref={canvasRef} style={{
+                    display: 'block',
+                    maxWidth: zoomLevel > 1 ? 'none' : '100%',
+                    maxHeight: zoomLevel > 1 ? 'none' : '100%',
+                    background: 'white'
+                  }} />
+                )}
+              </div>
+
+              {/* BOTTOM TOOLBAR - fixed overlay */}
+              <div style={{
+                position: 'fixed', bottom: 0, left: 0, right: 0,
+                zIndex: 10000,
+                background: '#0f172a',
+                borderTop: '1px solid #1e293b',
+                padding: '10px 12px',
+                paddingBottom: 'max(10px, env(safe-area-inset-bottom))'
+              }}>
+                <div style={{
+                  display: 'flex', alignItems: 'center',
+                  justifyContent: 'space-between',
+                  maxWidth: '500px', margin: '0 auto', gap: '8px'
+                }}>
+
+                  {/* Xir */}
+                  <button onClick={handleClosePdfReader} style={{
+                    display:'flex',flexDirection:'column',alignItems:'center',
+                    gap:'2px',padding:'8px 10px',
+                    background:'#dc2626',border:'none',borderRadius:'12px',
+                    color:'white',cursor:'pointer',minWidth:'52px'
+                  }}>
+                    <span style={{fontSize:'16px',lineHeight:1}}>✕</span>
+                    <span style={{fontSize:'9px',fontWeight:700}}>Xir</span>
+                  </button>
+
+                  {/* Boggii Hore */}
+                  <button onClick={prevPage} disabled={pageNum <= 1} style={{
+                    display:'flex',flexDirection:'column',alignItems:'center',
+                    gap:'2px',padding:'8px 12px',
+                    background: pageNum <= 1 ? '#1e293b' : '#334155',
+                    border:'none',borderRadius:'12px',
+                    color: pageNum <= 1 ? '#475569' : 'white',
+                    cursor: pageNum <= 1 ? 'not-allowed' : 'pointer',
+                    minWidth:'52px'
+                  }}>
+                    <span style={{fontSize:'16px',lineHeight:1}}>◀</span>
+                    <span style={{fontSize:'9px',fontWeight:700}}>Hore</span>
+                  </button>
+
+                  {/* Bogga + Zoom info */}
+                  <div style={{
+                    display:'flex',flexDirection:'column',alignItems:'center',
+                    gap:'3px', flex:1
+                  }}>
+                    <span style={{color:'white',fontSize:'15px',fontWeight:900,letterSpacing:'1px'}}>
+                      <span style={{color:'#60a5fa'}}>{pageNum}</span>
+                      <span style={{color:'#475569',margin:'0 4px'}}>/</span>
+                      <span style={{color:'#cbd5e1'}}>{numPages}</span>
+                    </span>
+                    <button onClick={zoomAuto} style={{
+                      color:'#60a5fa',fontSize:'10px',fontWeight:700,
+                      background:'transparent',border:'none',cursor:'pointer',padding:0
+                    }}>
+                      {Math.round(zoomLevel * 100)}% ↺
+                    </button>
+                  </div>
+
+                  {/* Bogga Xiga */}
+                  <button onClick={nextPage} disabled={pageNum >= numPages} style={{
+                    display:'flex',flexDirection:'column',alignItems:'center',
+                    gap:'2px',padding:'8px 12px',
+                    background: pageNum >= numPages ? '#1e293b' : '#334155',
+                    border:'none',borderRadius:'12px',
+                    color: pageNum >= numPages ? '#475569' : 'white',
+                    cursor: pageNum >= numPages ? 'not-allowed' : 'pointer',
+                    minWidth:'52px'
+                  }}>
+                    <span style={{fontSize:'16px',lineHeight:1}}>▶</span>
+                    <span style={{fontSize:'9px',fontWeight:700}}>Xiga</span>
+                  </button>
+
+                  {/* Zoom Yar */}
+                  <button onClick={zoomOut} style={{
+                    display:'flex',flexDirection:'column',alignItems:'center',
+                    gap:'2px',padding:'8px 10px',
+                    background:'#1e3a5f',border:'none',borderRadius:'12px',
+                    color:'white',cursor:'pointer',minWidth:'46px'
+                  }}>
+                    <span style={{fontSize:'16px',lineHeight:1}}>−</span>
+                    <span style={{fontSize:'9px',fontWeight:700}}>Yar</span>
+                  </button>
+
+                  {/* Zoom Weyn */}
+                  <button onClick={zoomIn} style={{
+                    display:'flex',flexDirection:'column',alignItems:'center',
+                    gap:'2px',padding:'8px 10px',
+                    background:'#1e3a5f',border:'none',borderRadius:'12px',
+                    color:'white',cursor:'pointer',minWidth:'46px'
+                  }}>
+                    <span style={{fontSize:'16px',lineHeight:1}}>+</span>
+                    <span style={{fontSize:'9px',fontWeight:700}}>Weyn</span>
+                  </button>
+
+                </div>
+              </div>
+
+              <style>{`
+                @keyframes spin { to { transform: rotate(360deg); } }
+              `}</style>
+            </div>
+          )}
+
+          {/* LOGIN MODAL */}
+          {showLoginModal && (
+            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+              <div className={`w-full max-w-md p-8 rounded-3xl border ${darkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200'} shadow-2xl`}>
+                <div className="flex justify-between items-center mb-6">
+                  <h3 className="text-2xl font-black">Galgalka {showLoginModal === 'student' ? 'Ardayda' : 'Macallinka'}</h3>
+                  <button onClick={() => { setShowLoginModal(null); setShowPassword(false); }} className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full text-lg border-none bg-transparent cursor-pointer">✕</button>
+                </div>
+                <form onSubmit={showLoginModal === 'student' ? handleStudentLogin : handleTeacherLogin} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold mb-2 uppercase tracking-wide">Geli Password-ka</label>
+                    <div className="relative">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        value={showLoginModal === 'student' ? studentPassword : teacherPassword}
+                        onChange={(e) => showLoginModal === 'student' ? setStudentPassword(e.target.value) : setTeacherPassword(e.target.value)}
+                        className={`w-full px-4 py-3.5 pr-12 rounded-xl border outline-none transition-all ${darkMode ? 'bg-slate-950 border-slate-800 text-white' : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-blue-900'}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(!showPassword)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 bg-transparent border-none cursor-pointer text-lg p-1">
+                        {showPassword ? '🙈' : '👁️'}
+                      </button>
+                    </div>
+                  </div>
+                  {loginError && <p className="text-xs text-red-500 font-semibold">{loginError}</p>}
+                  <button type="submit" className="w-full py-4 bg-blue-900 hover:bg-blue-950 text-white font-bold rounded-xl transition-all shadow-lg text-sm mt-4 border-none cursor-pointer">Xaqiiji oo Gal</button>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* DELETE MODAL */}
+          {deleteTarget && (
+            <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn">
+              <div className={`w-full max-w-md p-8 rounded-3xl border ${darkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200'} shadow-2xl text-center`}>
+                <div className="w-16 h-16 bg-red-500/10 text-red-500 rounded-full flex items-center justify-center text-3xl mx-auto mb-4 border border-red-500/20">🗑️</div>
+                <h3 className="text-xl font-bold mb-2">Ma hubaal maysaa?</h3>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mb-6 leading-relaxed">Ma doonaysaa in aad tirtirto <strong>{deleteTarget.title}</strong>? Xogtan database-ka dhabta ah ayaa looga saareysaa.</p>
+                <div className="flex gap-3 justify-center">
+                  <button onClick={() => setDeleteTarget(null)} className="px-5 py-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-white font-bold rounded-xl text-xs transition-all border-none cursor-pointer">Ka Noqo</button>
+                  <button onClick={confirmDeleteItem} className="px-5 py-3 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-xs transition-all border-none cursor-pointer shadow-lg">Haa, Tirtir</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ADD DATA MODAL */}
+          {showAddModal && (
+            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-fadeIn">
+              <div className={`w-full max-w-lg p-8 rounded-3xl border my-8 ${darkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200'} shadow-2xl`}>
+                <div className="flex justify-between items-center mb-6">
+                  <h3 className="text-2xl font-black">Geliyeha Agabka PDF</h3>
+                  <button onClick={() => setShowAddModal(false)} className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full text-lg border-none bg-transparent cursor-pointer" disabled={isUploading}>✕</button>
+                </div>
+
+                <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl mb-6 border border-slate-200 dark:border-slate-700">
+                  {[{ id: 'lessons', label: 'Cashar PDF' }, { id: 'books', label: 'Buug PDF' }, { id: 'questions', label: "Su'aal PDF" }].map((t) => (
+                    <button key={t.id} type="button" onClick={() => setAddType(t.id)} disabled={isUploading} className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all border-none cursor-pointer ${addType === t.id ? 'bg-blue-900 text-white' : 'text-slate-500 bg-transparent'}`}>{t.label}</button>
+                  ))}
+                </div>
+
+                <form onSubmit={handleAddData} className="space-y-4">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold mb-1.5 uppercase">Fasalka</label>
+                      <select value={formData.classLevel} onChange={(e) => setFormData({ ...formData, classLevel: e.target.value })} disabled={isUploading} className="w-full px-3 py-2.5 rounded-lg border outline-none bg-white border-slate-200 text-slate-900">
+                        <option value="F1">Form 1</option>
+                        <option value="F2">Form 2</option>
+                        <option value="F3">Form 3</option>
+                        <option value="F4">Form 4</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1.5 uppercase">Maadada</label>
+                      <select value={formData.subject} onChange={(e) => setFormData({ ...formData, subject: e.target.value })} disabled={isUploading} className="w-full px-3 py-2.5 rounded-lg border outline-none bg-white border-slate-200 text-slate-900">
+                        <option value="Xisaab">Xisaab (Math)</option>
+                        <option value="Biology">Biology</option>
+                        <option value="Chemistry">Chemistry</option>
+                        <option value="Physics">Physics</option>
+                        <option value="English">English</option>
+                        <option value="Taariikh">Taariikh (History)</option>
+                        <option value="Ganacsi">Ganacsi (Business)</option>
+                        <option value="Tiknoolajiyada">Tiknoolajiyada (IT)</option>
+                        <option value="Juqraafi">Juqraafi (Geography)</option>
+                        <option value="Carabi">Carabi (Arabic)</option>
+                        <option value="Tarbiyo">Tarbiyo (Islamic)</option>
+                        <option value="Af-Soomaali">Af-Soomaali</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {(addType === 'lessons' || addType === 'books') && (
+                    <div>
+                      <label className="block text-xs font-bold mb-1.5 uppercase">Cinwaanka (Title)</label>
+                      <input type="text" required placeholder={addType === 'lessons' ? "Tusaale: Cutubka 1aad - Hordhaca Aljebra" : "Tusaale: Buugga Fisigiska ee F1"} value={formData.title} onChange={(e) => setFormData({ ...formData, title: e.target.value })} disabled={isUploading} className="w-full px-3 py-2.5 rounded-lg border outline-none bg-white border-slate-200 text-slate-900" />
+                    </div>
+                  )}
+
+                  <div className="border-2 border-dashed border-blue-900/30 rounded-2xl p-6 text-center bg-blue-50/5">
+                    <span className="text-3xl block mb-2">📁</span>
+                    <span className="block text-xs font-bold mb-2 uppercase text-blue-900 dark:text-blue-400">Dooro Faylka PDF-ga ah</span>
+                    <input type="file" accept="application/pdf" required onChange={handleFileChange} className="hidden" id="device-pdf-uploader" disabled={isUploading} />
+                    <label htmlFor="device-pdf-uploader" className={`inline-block px-5 py-2.5 bg-blue-900 text-white rounded-xl text-xs font-bold hover:bg-blue-950 transition-all cursor-pointer shadow ${isUploading ? 'opacity-50 cursor-not-allowed' : ''}`}>Furi Maamulka Faylasha (PDF)</label>
+                    {formData.pdfName && <p className="mt-3 text-xs font-semibold text-green-600 dark:text-green-400">✓ La doortay: {formData.pdfName}</p>}
+                  </div>
+
+                  {isUploading && (
+                    <div className="p-3 bg-blue-900/10 rounded-xl text-center">
+                      <div className="w-6 h-6 border-2 border-blue-900 border-t-transparent rounded-full animate-spin mx-auto mb-2"></div>
+                      <p className="text-xs font-bold text-blue-900">{uploadProgress}</p>
+                    </div>
+                  )}
+
+                  <button type="submit" disabled={isUploading} className={`w-full py-3.5 bg-gradient-to-r from-blue-900 to-indigo-900 text-white font-bold rounded-xl transition-all shadow-md text-sm mt-4 border-none cursor-pointer ${isUploading ? 'opacity-50 cursor-not-allowed' : ''}`}>
+                    {isUploading ? 'Kaydinaya...' : 'Kaydi oo ku dar Supabase Database ⚡'}
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
+
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
